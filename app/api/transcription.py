@@ -581,6 +581,63 @@ async def get_diarized_speaker_labels(
         )
 
 
+# Speaker preview clip download (for UI playback)
+@router.get("/speakers/preview/{transcription_id}/{label}")
+async def get_speaker_preview(
+    transcription_id: int,
+    label: str,
+    db: Session = Depends(get_database),
+    user_session: UserSession = Depends(get_current_session),
+):
+    """
+    Serve a short WAV preview clip for a diarized speaker label.
+    Looks up the preview path embedded in transcription segments and streams it.
+    """
+    try:
+        transcription = (
+            db.query(Transcription)
+            .filter(
+                Transcription.id == transcription_id,
+                Transcription.session_id == user_session.session_id,
+            )
+            .first()
+        )
+        if not transcription or not transcription.segments:
+            raise HTTPException(
+                status_code=404, detail="Transcription or segments not found"
+            )
+        preview_path = None
+        for seg in transcription.segments:
+            if seg.get("speaker") == label and seg.get("preview_clip_path"):
+                preview_path = seg.get("preview_clip_path")
+                break
+        if not preview_path:
+            raise HTTPException(
+                status_code=404, detail="Preview clip not found for speaker"
+            )
+        # Basic safety: only serve files from the temp directory (where previews are generated)
+        import os
+        import tempfile
+        from pathlib import Path
+
+        resolved = Path(preview_path).resolve()
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        if temp_root not in resolved.parents and resolved != temp_root:
+            raise HTTPException(status_code=403, detail="Access to preview path denied")
+        if not os.path.exists(preview_path) or not os.path.isfile(preview_path):
+            raise HTTPException(status_code=404, detail="Preview clip is unavailable")
+        return FileResponse(
+            path=preview_path,
+            media_type="audio/wav",
+            filename=os.path.basename(preview_path),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to serve speaker preview: {e}")
+        raise HTTPException(status_code=500, detail="Failed to serve speaker preview")
+
+
 @router.api_route("/export/{transcription_id}", methods=["GET", "POST"])
 async def export_transcription(
     transcription_id: int,

@@ -388,6 +388,23 @@ class SecureTranscribe {
             </div>
         `;
 
+    // Speaker naming prompt (if backend signals assignment needed)
+    const needsAssignment = !!transcription.needs_speaker_assignment;
+    if (transcription.status === "completed" && needsAssignment) {
+      html += `
+        <div class="alert alert-warning d-flex justify-content-between align-items-center">
+          <div>
+            <i class="fas fa-user-tag me-2"></i>
+            Speaker names are not assigned. Review short voice clips and assign names.
+          </div>
+          <button id="nameSpeakersBtn" class="btn btn-outline-primary btn-sm">
+            <i class="fas fa-user-edit me-1"></i> Name Speakers
+          </button>
+        </div>
+        <div id="speakerModalContainer"></div>
+      `;
+    }
+
     if (transcription.segments && transcription.segments.length > 0) {
       html += '<h6>Transcript</h6><div class="transcript-content">';
 
@@ -418,6 +435,132 @@ class SecureTranscribe {
     contentDiv.innerHTML = html;
     detailsDiv.style.display = "block";
     detailsDiv.scrollIntoView({ behavior: "smooth" });
+
+    // Speaker naming modal logic
+    if (transcription.status === "completed" && needsAssignment) {
+      const btn = document.getElementById("nameSpeakersBtn");
+      const modalContainer = document.getElementById("speakerModalContainer");
+      const tId = transcription.transcription_id || transcription.id;
+
+      const cssSafe = (s) => (s || "").toString().replace(/[^a-zA-Z0-9_-]/g, "_");
+
+      btn?.addEventListener("click", async () => {
+        try {
+          // Fetch diarized labels + preview info
+          const resp = await fetch(`/api/transcription/speakers/labels/${tId}`);
+          if (!resp.ok) throw new Error(`Fetch labels failed: ${resp.status}`);
+          const data = await resp.json();
+          const speakers = Array.isArray(data.speakers) ? data.speakers : [];
+
+          // Build modal HTML
+          modalContainer.innerHTML = `
+            <div class="modal fade" id="speakerNamingModal" tabindex="-1" aria-labelledby="speakerNamingTitle" aria-hidden="true">
+              <div class="modal-dialog modal-lg modal-dialog-scrollable">
+                <div class="modal-content">
+                  <div class="modal-header">
+                    <h5 class="modal-title" id="speakerNamingTitle"><i class="fas fa-user-tag me-2"></i>Assign Speaker Names</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                  </div>
+                  <div class="modal-body">
+                    ${
+                      speakers.length === 0
+                        ? `<div class="alert alert-info">No speaker labels found.</div>`
+                        : `
+                          <div class="table-responsive">
+                            <table class="table align-middle">
+                              <thead>
+                                <tr>
+                                  <th style="width: 20%">Label</th>
+                                  <th style="width: 30%">Preview</th>
+                                  <th style="width: 50%">Name</th>
+                                </tr>
+                              </thead>
+                              <tbody id="speakerRows">
+                                ${speakers
+                                  .map((sp) => {
+                                    const lbl = sp.label || "Unknown";
+                                    const safeId = cssSafe(lbl);
+                                    const audioSrc = sp.preview_clip_path
+                                      ? \`/api/transcription/speakers/preview/${tId}/\${encodeURIComponent(lbl)}\`
+                                      : "";
+                                    return `
+                                      <tr>
+                                        <td><span class="badge bg-secondary">${lbl}</span></td>
+                                        <td>
+                                          ${
+                                            audioSrc
+                                              ? `<audio controls preload="none" src="${audioSrc}" style="width: 100%"></audio>`
+                                              : `<span class="text-muted">No preview available</span>`
+                                          }
+                                        </td>
+                                        <td>
+                                          <input id="name-${safeId}" class="form-control" type="text" placeholder="Enter name for ${lbl}" value="${lbl}">
+                                          ${sp.sample_text ? `<small class="text-muted d-block mt-1">Sample: ${sp.sample_text}</small>` : ""}
+                                        </td>
+                                      </tr>
+                                    `;
+                                  })
+                                  .join("")}
+                              </tbody>
+                            </table>
+                          </div>
+                        `
+                    }
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                    <button id="saveSpeakerAssignments" type="button" class="btn btn-primary" ${speakers.length === 0 ? "disabled" : ""}>
+                      <i class="fas fa-save me-1"></i> Save Assignments
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+
+          const modalEl = document.getElementById("speakerNamingModal");
+          const bsModal = new bootstrap.Modal(modalEl);
+          bsModal.show();
+
+          // Save handler
+          const saveBtn = document.getElementById("saveSpeakerAssignments");
+          saveBtn?.addEventListener("click", async () => {
+            try {
+              const mapping = {};
+              speakers.forEach((sp) => {
+                const lbl = sp.label || "Unknown";
+                const safeId = cssSafe(lbl);
+                const v = (document.getElementById(`name-${safeId}`)?.value || "").trim();
+                if (v) mapping[lbl] = v;
+              });
+              if (Object.keys(mapping).length === 0) {
+                this.showInfo("No names entered.");
+                return;
+              }
+
+              const assignResp = await fetch(`/api/transcription/speakers/assign/${tId}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(mapping),
+              });
+              if (!assignResp.ok) {
+                const msg = await assignResp.text();
+                throw new Error(`Assign failed: ${assignResp.status} ${msg}`);
+              }
+
+              bsModal.hide();
+              this.showSuccess("Speakers assigned successfully.");
+              await this.viewTranscription(tId);
+              await this.refreshTranscriptions();
+            } catch (err) {
+              this.showError(`Failed to assign speakers: ${err.message}`);
+            }
+          });
+        } catch (e) {
+          this.showError(`Failed to fetch speaker labels: ${e.message}`);
+        }
+      });
+    }
   }
 
   formatTimestamp(seconds) {
