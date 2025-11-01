@@ -26,11 +26,14 @@ class SecureTranscribe {
       this.validateFile(e.target.files[0]);
     });
 
-    // Handle navigation clicks
-    document.querySelectorAll('a[href^="/#"]').forEach((link) => {
+    // Handle navigation clicks (support both "#section" and "/#section" forms)
+    document.querySelectorAll('a[href^="#"], a[href^="/#"]').forEach((link) => {
       link.addEventListener("click", (e) => {
         e.preventDefault();
-        const targetId = link.getAttribute("href").substring(2); // Remove '/#'
+        const href = link.getAttribute("href") || "";
+        const targetId = href.startsWith("/#")
+          ? href.substring(2)
+          : href.substring(1);
         this.scrollToSection(targetId);
       });
     });
@@ -125,7 +128,8 @@ class SecureTranscribe {
           this.showInfo("File uploaded. You can start transcription manually.");
         }
 
-        this.refreshTranscriptions();
+        await this.refreshTranscriptions();
+        this.scrollToSection("transcriptions");
       } else {
         throw new Error(result.message || "Upload failed");
       }
@@ -442,12 +446,15 @@ class SecureTranscribe {
       const modalContainer = document.getElementById("speakerModalContainer");
       const tId = transcription.transcription_id || transcription.id;
 
-      const cssSafe = (s) => (s || "").toString().replace(/[^a-zA-Z0-9_-]/g, "_");
+      const cssSafe = (s) =>
+        (s || "").toString().replace(/[^a-zA-Z0-9_-]/g, "_");
 
       btn?.addEventListener("click", async () => {
         try {
           // Fetch diarized labels + preview info
-          const resp = await fetch(`/api/transcription/speakers/labels/${tId}`);
+          const resp = await fetch(
+            `${this.apiBase}/transcription/speakers/labels/${tId}`,
+          );
           if (!resp.ok) throw new Error(`Fetch labels failed: ${resp.status}`);
           const data = await resp.json();
           const speakers = Array.isArray(data.speakers) ? data.speakers : [];
@@ -481,7 +488,7 @@ class SecureTranscribe {
                                     const lbl = sp.label || "Unknown";
                                     const safeId = cssSafe(lbl);
                                     const audioSrc = sp.preview_clip_path
-                                      ? \`/api/transcription/speakers/preview/${tId}/\${encodeURIComponent(lbl)}\`
+                                      ? `${this.apiBase}/transcription/speakers/preview/${tId}/${encodeURIComponent(lbl)}`
                                       : "";
                                     return `
                                       <tr>
@@ -530,7 +537,9 @@ class SecureTranscribe {
               speakers.forEach((sp) => {
                 const lbl = sp.label || "Unknown";
                 const safeId = cssSafe(lbl);
-                const v = (document.getElementById(`name-${safeId}`)?.value || "").trim();
+                const v = (
+                  document.getElementById(`name-${safeId}`)?.value || ""
+                ).trim();
                 if (v) mapping[lbl] = v;
               });
               if (Object.keys(mapping).length === 0) {
@@ -538,11 +547,14 @@ class SecureTranscribe {
                 return;
               }
 
-              const assignResp = await fetch(`/api/transcription/speakers/assign/${tId}`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(mapping),
-              });
+              const assignResp = await fetch(
+                `${this.apiBase}/transcription/speakers/assign/${tId}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(mapping),
+                },
+              );
               if (!assignResp.ok) {
                 const msg = await assignResp.text();
                 throw new Error(`Assign failed: ${assignResp.status} ${msg}`);
@@ -673,11 +685,14 @@ class SecureTranscribe {
   }
 
   setupNavigation() {
-    // Handle smooth scrolling to sections
-    document.querySelectorAll('a[href^="/#"]').forEach((link) => {
+    // Handle smooth scrolling to sections (support both forms)
+    document.querySelectorAll('a[href^="#"], a[href^="/#"]').forEach((link) => {
       link.addEventListener("click", (e) => {
         e.preventDefault();
-        const targetId = link.getAttribute("href").substring(2); // Remove '/#'
+        const href = link.getAttribute("href") || "";
+        const targetId = href.startsWith("/#")
+          ? href.substring(2)
+          : href.substring(1);
         this.scrollToSection(targetId);
       });
     });
@@ -687,36 +702,37 @@ class SecureTranscribe {
       const targetId = window.location.hash.substring(1); // Remove '#'
       this.scrollToSection(targetId);
     }
+
+    // React to hash changes as well
+    window.addEventListener("hashchange", () => {
+      const targetId = window.location.hash
+        ? window.location.hash.substring(1)
+        : null;
+      if (targetId) this.scrollToSection(targetId);
+    });
   }
 
   scrollToSection(targetId) {
     const targetElement = document.getElementById(targetId);
     if (targetElement) {
-      // Hide other sections temporarily to get accurate scroll
-      const sections = [
-        "upload",
-        "queue",
-        "transcriptions",
-        "transcriptionDetails",
-      ];
-      sections.forEach((id) => {
-        const elem = document.getElementById(id);
-        if (elem && id !== targetId) {
-          elem.style.display = "none";
-        }
-      });
-
-      // Show target section
+      // Ensure section is visible and scroll into view without hiding others
       targetElement.style.display = "block";
       targetElement.scrollIntoView({ behavior: "smooth", block: "start" });
 
-      // Update active nav link
+      // Update active nav link for both "#id" and "/#id" forms
       document.querySelectorAll(".nav-link").forEach((link) => {
-        link.classList.remove("active");
+        const href = link.getAttribute("href") || "";
+        const id = href.startsWith("/#")
+          ? href.substring(2)
+          : href.startsWith("#")
+            ? href.substring(1)
+            : null;
+        if (id === targetId) {
+          link.classList.add("active");
+        } else {
+          link.classList.remove("active");
+        }
       });
-      document
-        .querySelector(`a[href="/#${targetId}"]`)
-        ?.classList.add("active");
     } else {
       console.warn(`Section with ID "${targetId}" not found`);
       // If section not found, show default sections

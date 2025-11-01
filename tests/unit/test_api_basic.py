@@ -5,13 +5,16 @@ from fastapi.testclient import TestClient
 import sys
 import os
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "../app"))
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 
 try:
-    from main import app
+    from app.main import app
 except ImportError as e:
     print(f"Failed to import app: {e}")
     pytest.exit("Cannot import main app")
+
 
 def test_health_check():
     with TestClient(app) as client:
@@ -20,6 +23,7 @@ def test_health_check():
         data = response.json()
         assert "status" in data
 
+
 def test_info_endpoint():
     with TestClient(app) as client:
         response = client.get("/info")
@@ -27,6 +31,7 @@ def test_info_endpoint():
         data = response.json()
         assert "name" in data
         assert "version" in data
+
 
 def test_main_page():
     with TestClient(app) as client:
