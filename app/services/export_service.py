@@ -209,7 +209,7 @@ class ExportService:
                 ["Language:", transcription.get("language_detected", "Unknown")],
                 [
                     "Confidence Score:",
-                    f"{transcription.get('confidence_score', 0):.2%}",
+                    f"{(transcription.get('confidence_score', 0) or 0):.2%}",
                 ],
             ]
 
@@ -322,7 +322,7 @@ class ExportService:
                         "00:00:00",
                         "Full Transcript",
                         transcription.get("full_transcript", ""),
-                        f"{transcription.get('confidence_score', 0):.2%}",
+                        f"{(transcription.get('confidence_score', 0) or 0):.2%}",
                         transcription.get("file_duration", 0),
                     ]
                 )
@@ -380,9 +380,8 @@ class ExportService:
             buffer.write(
                 f"Language: {transcription.get('language_detected', 'Unknown')}\n"
             )
-            buffer.write(
-                f"Confidence Score: {transcription.get('confidence_score', 0):.2%}\n"
-            )
+            confidence_score = transcription.get("confidence_score", 0) or 0
+            buffer.write(f"Confidence Score: {confidence_score:.2%}\n")
             buffer.write("\n")
 
             # Meeting Summary

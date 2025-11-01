@@ -8,6 +8,7 @@ import os
 import tempfile
 import time
 import threading
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
 import numpy as np
 import torch
@@ -41,8 +42,9 @@ class MockDiarizationPipeline:
         return_embeddings=False,
         hook=None,
     ):
-        """Mock diarization that returns simple speaker segments."""
+        """Mock diarization that returns realistic rapid dialogue segments."""
         from pyannote.core import Annotation, Segment
+        import random
 
         # Get audio duration
         import librosa
@@ -50,17 +52,64 @@ class MockDiarizationPipeline:
         waveform, sample_rate = audio_dict["waveform"], audio_dict["sample_rate"]
         duration = len(waveform[0]) / sample_rate
 
-        # Create mock annotation with 2 speakers
+        # Create mock annotation with realistic rapid speaker changes
         annotation = Annotation()
 
         if duration <= 2:
             # Very short audio - single speaker
             annotation[Segment(0, duration)] = "SPEAKER_00"
         else:
-            # Split between 2 speakers
-            mid_point = duration / 2
-            annotation[Segment(0, mid_point)] = "SPEAKER_00"
-            annotation[Segment(mid_point, duration)] = "SPEAKER_01"
+            # Simulate rapid dialogue with realistic speaker changes
+            current_time = 0.0
+            speaker = "SPEAKER_00"
+            next_speaker = "SPEAKER_01"
+
+            # Simulate 2-4 speakers with rapid dialogue pattern
+            if duration > 30:
+                # Longer audio - use more speakers
+                speakers = ["SPEAKER_00", "SPEAKER_01", "SPEAKER_02", "SPEAKER_03"]
+            else:
+                # Shorter audio - use 2 speakers
+                speakers = ["SPEAKER_00", "SPEAKER_01"]
+
+            current_speaker_idx = 0
+
+            while current_time < duration:
+                # Determine speaker for this segment
+                current_speaker = speakers[current_speaker_idx % len(speakers)]
+
+                # Realistic speaking duration: 0.5-2.5 seconds for rapid dialogue
+                if duration < 10:
+                    # Very short audio - very rapid exchanges
+                    segment_duration = random.uniform(0.3, 0.8)
+                elif duration < 30:
+                    # Short audio - rapid exchanges
+                    segment_duration = random.uniform(0.5, 1.5)
+                else:
+                    # Longer audio - varied speaking patterns
+                    segment_duration = random.uniform(0.8, 3.0)
+
+                # Calculate segment end time
+                segment_end = min(current_time + segment_duration, duration)
+
+                # Add the annotation segment
+                annotation[Segment(current_time, segment_end)] = current_speaker
+
+                # Move to next time
+                current_time = segment_end
+
+                # Occasionally have same speaker speak again (15% chance)
+                if random.random() > 0.85:
+                    # Same speaker continues
+                    pass
+                else:
+                    # Switch to next speaker
+                    current_speaker_idx += 1
+
+                # Add occasional pauses (10% chance for short pause)
+                if random.random() < 0.1 and current_time < duration:
+                    pause_duration = random.uniform(0.2, 0.5)
+                    current_time += pause_duration
 
         return annotation
 
@@ -316,7 +365,12 @@ class DiarizationService:
 
                 # Update transcription with diarization info
                 transcription.num_speakers = len(processed_result["speakers"])
+                transcription.speakers_assigned = True  # Mark speakers as assigned
                 transcription.pyannote_model = self.pyannote_model
+
+                # Commit changes to database
+                session.commit()
+                session.refresh(transcription)
 
                 if progress_callback:
                     progress_callback(100, "Diarization completed")
@@ -877,8 +931,10 @@ class DiarizationService:
                 # Update speaker name
                 trans_segment["speaker"] = best_speaker
 
-            import time
-            from datetime import datetime
+            # Mark the JSON field as changed for SQLAlchemy
+            from sqlalchemy.orm.attributes import flag_modified
+
+            flag_modified(transcription, "segments")
 
             transcription.updated_at = datetime.utcnow()
 

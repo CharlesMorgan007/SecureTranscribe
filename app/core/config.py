@@ -18,7 +18,7 @@ AUDIO_SETTINGS = {
     "chunk_length_s": 30,
     "overlap_length_s": 5,
     "max_speakers": 10,
-    "min_speaker_duration": 2.0,
+    "min_speaker_duration": 0.3,
     "confidence_threshold": 0.8,
     "supported_formats": [".mp3", ".wav", ".m4a", ".flac", ".ogg"],
     "preview_duration": 10,  # seconds for speaker preview clips
@@ -96,7 +96,7 @@ class Settings(BaseSettings):
     chunk_length_s: int = 30
     overlap_length_s: int = 5
     max_speakers: int = 10
-    min_speaker_duration: float = 2.0
+    min_speaker_duration: float = 0.3
     confidence_threshold: float = 0.8
 
     # Queue and Processing
@@ -135,6 +135,12 @@ class Settings(BaseSettings):
         if v.upper() not in valid_levels:
             raise ValueError(f"log_level must be one of {valid_levels}")
         return v.upper()
+
+    @field_validator("min_speaker_duration")
+    def validate_min_speaker_duration(cls, v):
+        if v <= 0:
+            raise ValueError("min_speaker_duration must be greater than 0")
+        return float(v)
 
     @property
     def max_file_size_bytes(self) -> int:
