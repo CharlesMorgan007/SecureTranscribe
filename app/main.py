@@ -109,8 +109,11 @@ def _graceful_shutdown(signum=None, frame=None):
             logger.info("Shutdown complete.")
         except Exception:
             pass
-        # Respect uvicorn's own signal handling; avoid forcing process exit here.
-        return
+        # Force process exit for signal handlers to ensure shutdown
+        import os
+
+        os._exit(0)
+    return
 
 
 def _register_shutdown_handlers():
@@ -129,8 +132,8 @@ def _register_shutdown_handlers():
     _shutdown_registered = True
 
 
-# Defer signal handler registration to application startup to respect uvicorn's lifecycle
-# (handlers will be registered inside lifespan startup)
+# Register signal handlers before uvicorn starts to avoid conflicts
+_register_shutdown_handlers()
 
 
 @asynccontextmanager
@@ -138,8 +141,6 @@ async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     # Startup
     logger.info("Starting SecureTranscribe application...")
-    # Register shutdown handlers now that uvicorn has initialized its own signal handling
-    _register_shutdown_handlers()
     warnings.filterwarnings("ignore", category=ReproducibilityWarning)
 
     # Ensure required directories exist using absolute paths

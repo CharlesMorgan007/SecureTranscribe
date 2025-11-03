@@ -30,6 +30,7 @@ from app.utils.exceptions import (
     FileUploadError,
     TranscriptionError,
     ValidationError,
+    QueueError,
 )
 from app.models.transcription import Transcription
 from app.models.session import UserSession
@@ -240,15 +241,37 @@ async def start_transcription(
         # before queue processor picks it up
         time.sleep(0.1)  # 100ms delay
 
-        job_id = queue_service.submit_job(
-            session_id=user_session.session_id,
-            file_path=transcription.file_path,
-            file_size=transcription.file_size,
-            file_duration=transcription.file_duration,
-            transcription_id=transcription.id,
-            priority=5,  # Default priority
-            processing_options={"language": language} if language else {},
-        )
+        try:
+            job_id = queue_service.submit_job(
+                session_id=user_session.session_id,
+                file_path=transcription.file_path,
+                file_size=transcription.file_size,
+                file_duration=transcription.file_duration,
+                transcription_id=transcription.id,
+                priority=5,  # Default priority
+                processing_options={"language": language} if language else {},
+            )
+        except QueueError as e:
+            # If there's already an active job, return the existing job info
+            if "already active" in str(e):
+                # Find the existing job and return its status
+                existing_job = (
+                    db.query(ProcessingQueue)
+                    .filter(
+                        ProcessingQueue.transcription_id == transcription.id,
+                        ProcessingQueue.status.in_(["queued", "processing"]),
+                    )
+                    .first()
+                )
+                if existing_job:
+                    return {
+                        "success": True,
+                        "job_id": existing_job.job_id,
+                        "transcription_id": transcription.id,
+                        "status": existing_job.status,
+                        "message": f"Processing already {existing_job.status} for this transcription",
+                    }
+            raise
 
         # Ensure database session is committed and refresh queue service
         # to prevent "Transcription not found" error

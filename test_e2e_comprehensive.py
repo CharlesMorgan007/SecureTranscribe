@@ -111,6 +111,19 @@ def run_comprehensive_test():
     try:
         # Start server
         print("\n1. Starting server...")
+        # Set up environment for CPU-only testing
+        env = os.environ.copy()
+        env.update(
+            {
+                "TEST_MODE": "true",
+                "MOCK_GPU": "true",
+                "CUDA_VISIBLE_DEVICES": "",
+                "WHISPER_MODEL_SIZE": "tiny",
+                "FORCE_CPU": "true",
+                "LOG_LEVEL": "DEBUG",
+            }
+        )
+
         server_process = subprocess.Popen(
             [
                 "python",
@@ -124,6 +137,7 @@ def run_comprehensive_test():
                 "8001",
             ],
             cwd=".",
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )

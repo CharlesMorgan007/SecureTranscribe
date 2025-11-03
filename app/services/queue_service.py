@@ -140,7 +140,7 @@ class QueueService:
             Job ID
         """
         try:
-            # Check queue capacity
+            # Check queue capacity and existing jobs
             with self.db_manager.get_session() as db:
                 queued_count = (
                     db.query(ProcessingQueue)
@@ -150,6 +150,24 @@ class QueueService:
 
                 if queued_count >= self.queue_size:
                     raise QueueError(f"Queue is full ({self.queue_size} jobs)")
+
+                # Check if there's already an active job for this transcription
+                existing_job = (
+                    db.query(ProcessingQueue)
+                    .filter(
+                        ProcessingQueue.transcription_id == transcription_id,
+                        ProcessingQueue.status.in_(["queued", "processing"]),
+                    )
+                    .first()
+                )
+
+                if existing_job:
+                    logger.warning(
+                        f"Job already exists for transcription {transcription_id}: {existing_job.job_id}"
+                    )
+                    raise QueueError(
+                        f"A job is already active for this transcription (status: {existing_job.status})"
+                    )
 
                 # Generate job ID
                 job_id = str(uuid.uuid4())
@@ -256,8 +274,26 @@ class QueueService:
                 # Get next job with thread-safe database access
                 def get_next_job_operation():
                     with self.db_manager.get_session() as db:
+                        # Check queue status for debugging
+                        queued_jobs = ProcessingQueue.get_queued_jobs(db, limit=5)
+                        processing_jobs = ProcessingQueue.get_processing_jobs(db)
+
+                        if queued_jobs:
+                            logger.debug(f"Found {len(queued_jobs)} queued jobs")
+                        if processing_jobs:
+                            logger.debug(
+                                f"Found {len(processing_jobs)} processing jobs"
+                            )
+                            for job in processing_jobs:
+                                logger.debug(
+                                    f"Processing: {job.job_id} - {job.status} - {job.progress_percentage}%"
+                                )
+
                         job = ProcessingQueue.get_next_job(db)
                         if job:
+                            logger.info(
+                                f"Found next job: {job.job_id} for transcription {job.transcription_id}"
+                            )
                             # Mark job as started atomically
                             job.mark_as_started(
                                 worker_id=f"worker_{threading.get_ident()}"
@@ -271,20 +307,26 @@ class QueueService:
                             )
                             if transcription:
                                 transcription.mark_as_started()
+                                logger.debug(
+                                    f"Marked transcription {job.transcription_id} as started"
+                                )
 
                             db.commit()
+                            logger.debug(f"Committed job {job.job_id} as started")
                         return job.job_id if job else None
 
                 job_id = self.db_manager.execute_with_retry(get_next_job_operation)
 
                 if job_id:
+                    logger.info(f"Submitting job {job_id} for processing")
                     # Submit job for processing - pass only job_id to avoid session binding issues
                     self._process_job(job_id)
                 else:
                     # No jobs available, wait
+                    logger.debug("No jobs available, waiting 1 second")
                     self.shutdown_event.wait(1)
             except Exception as e:
-                logger.error(f"Queue processor error: {e}")
+                logger.error(f"Queue processor error: {e}", exc_info=True)
                 time.sleep(5)
                 self.shutdown_event.wait(5)
 
@@ -301,10 +343,12 @@ class QueueService:
             # Add completion callback
             future.add_done_callback(lambda f: self._job_completed(job_id, f))
 
-            logger.info(f"Submitted job {job_id} for processing")
-
+            logger.info(
+                f"Submitted job {job_id} for processing, active jobs: {len(self.active_jobs)}"
+            )
         except Exception as e:
-            logger.error(f"Failed to process job {job_id}: {e}")
+            logger.error(f"Failed to process job {job_id}: {e}", exc_info=True)
+            # Mark job as failed
             self._mark_job_failed(job_id, str(e))
 
     def _execute_job_with_id(self, job_id: str) -> Dict[str, Any]:
@@ -604,22 +648,40 @@ class QueueService:
     def _job_completed(self, job_id: str, future) -> None:
         """Handle job completion."""
         try:
-            # Remove from active jobs
+            # Remove from active jobs first to prevent memory leaks
             if job_id in self.active_jobs:
                 del self.active_jobs[job_id]
+                logger.debug(f"Removed job {job_id} from active jobs")
 
-            # The job is already completed and committed in _execute_job
-            # Just log the completion and handle any exceptions from the future
+            # Check the future result and handle completion
             try:
                 result = future.result()
                 logger.info(f"Job {job_id} completed successfully")
+
+                # Double-check database state - ensure job is marked as completed
+                def verify_completion():
+                    with self.db_manager.get_session() as db:
+                        job = (
+                            db.query(ProcessingQueue)
+                            .filter(ProcessingQueue.job_id == job_id)
+                            .first()
+                        )
+                        if job and job.status != "completed":
+                            logger.warning(
+                                f"Job {job_id} was not marked as completed in database, fixing..."
+                            )
+                            job.mark_as_completed()
+                            db.commit()
+
+                self.db_manager.execute_with_retry(verify_completion)
+
             except Exception as e:
-                logger.error(f"Job {job_id} failed in execution: {e}")
+                logger.error(f"Job {job_id} failed in execution: {e}", exc_info=True)
                 # Mark job as failed in database if not already completed
                 self._mark_job_failed_from_future(job_id, str(e))
 
         except Exception as e:
-            logger.error(f"Error handling job completion: {e}")
+            logger.error(f"Error handling job completion: {e}", exc_info=True)
 
     def _mark_job_failed(self, job_id: str, error_message: str) -> None:
         """Mark job as failed with thread-safe database access."""
