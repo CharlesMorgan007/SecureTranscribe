@@ -10,7 +10,7 @@ pydantic==2.10.5
 pydantic-settings==2.7.0
 python-multipart==0.0.9
 aiofiles==24.1.0
-python-dotenv==1.0.1
+python-dotenv==1.2.2
 alembic==1.14.0
 
 # Database & Queue
